@@ -236,19 +236,33 @@ This was built on Sprint 5. The public and intranet doors were kept. The docker 
 The replicas were created in compose.yml. The main was initialize to use a **wal_keep_size=512MB** . The main Postgres was set to be a primary. A replica was set up to be next to the primary inside the same intranet. A second replica was setup to work with the wfh profile. 
 
 ### To run a healthcheck
-	'''docker compose ps'''
+```
+docker compose ps
+```
 
 ### Initialize the system
-	'''docker compose up -d'''
-	'''docker compose --profile wfh up -d'''
+```
+docker compose up -d
+docker compose --profile wfh up -d
+```
 
 ### To Test the system
-	'''docker compose exec postgres psql -U nocobase -c "select count(*) from click_event"'''
-	'''docker compose exec postgres-replica psql -U nocobase -c "select count(*) from click_event"'''
-	'''docker compose --profile wfh exec postgres-wfh psql -U nocobase -c "select count(*) from click_event"'''
 
+Verify the number of click_events in the system. The main and the replica should have the same data.
+```
+docker compose exec postgres psql -U nocobase -c "select count(*) from click_event"
+docker compose exec postgres-replica psql -U nocobase -c "select count(*) from click_event"
+docker compose --profile wfh exec postgres-wfh psql -U nocobase -c "select count(*) from click_event"
+```
 
+Go into the nocobase application. Under the Entryway or Exitway tab, do a click_event change. Run the below commands again.
+```
+docker compose exec postgres psql -U nocobase -c "select count(*) from click_event"
+docker compose exec postgres-replica psql -U nocobase -c "select count(*) from click_event"
+docker compose --profile wfh exec postgres-wfh psql -U nocobase -c "select count(*) from click_event"
+```
 
+The number of click_events should be incremented.
 ## Useful Docker Compose commands
 
 ### Start
