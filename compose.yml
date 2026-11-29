@@ -215,8 +215,8 @@ services:
       - app
       - selenium
     environment:
-      # The tests go through the public door of the proxy (host port 8180)
-      - BASE_URL=http://host.docker.internal:8180
+      # The tests go through the public door of the proxy (host port 8080)
+      - BASE_URL=http://host.docker.internal:8080
       - SELENIUM_URL=http://selenium:4444
       - NOCOBASE_USER=admin@nocobase.com
       - NOCOBASE_PASSWORD=admin123

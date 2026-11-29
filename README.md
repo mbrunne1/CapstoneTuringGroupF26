@@ -247,6 +247,10 @@ docker compose --profile wfh up -d
 ```
 
 ### To Test the system
+Run the existing tests from Sprint 5
+```
+docker compose --profile test run --rm tests
+```
 
 Verify the number of click_events in the system. The main and the replica should have the same data.
 ```
