@@ -143,7 +143,7 @@ services:
       - nocobase
       - wfh
   # ---- Sprint 6: Postgres Replicas ----
-  # Read-only copy of the database in the work-from-home environment.
+  # Use postgres-wfh to set up a copy of the database in the work-from-home environment.
   postgres-wfh:
     image: postgres:16
     profiles: ["wfh"]
