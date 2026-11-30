@@ -1,3 +1,5 @@
+# See section: 'Replicas (Sprint 6)'
+
 # NocoBase Docker Compose Installation
 
 This project runs **NocoBase** with **PostgreSQL** using Docker Compose.
@@ -35,13 +37,13 @@ You should be able to run the commands below from this project directory.
 
 Open the "Turing Group" teams page in Teams.
 
-Go to the "Shared" tab and go into the most recent sprint folder (As of right now it is Sprint2).
+Go to the "Shared" tab and go into the most recent sprint folder (As of right now it is Sprint4).
 
-Download the Sprint3matthewbrunner.zip file and extract it to a folder that you can access.
+Download the Sprint4matthewbrunner.zip file and extract it to a folder that you can access.
 
 ### 2\. Open the terminal
 
-Inside this folder, click on the address bar (it should look something like "Users->Desktop->Sprint3matthewbrunner.zip" and type "cmd".
+Inside this folder, click on the address bar (it should look something like "Users->Desktop->Sprint4matthewbrunner.zip" and type "cmd".
 
 It should open a terminal and you need to verify that the directory location is within the said folder.
 
@@ -63,9 +65,9 @@ Leave this terminal running. The assignment specifically requires that the syste
 
 ### 4\. Open NocoBase
 
-Open a web browser and go to: http://localhost:13000
+Open a web browser and go to: http://localhost:8080
 
-NocoBase should display its login page.
+NocoBase should display its login page. (Port 13000 is no longer open. All traffic now goes through the Nginx proxy, see "Proxy server" below. To change the configuration, use http://localhost:8081 instead.)
 
 ## NocoBase login
 
@@ -122,14 +124,149 @@ Use these default credentials on the initial installation:
 
 
 
+## Testing using Selenium
+
+
+
+Open cmd as in the previous steps, in the project folder (the one containing `compose.yml`), with Docker Desktop running. Then run:
+
+
+
+&#x20;   docker compose --profile test run --rm tests
+
+
+
+The first run downloads the Selenium and Python images, so it takes a few minutes. A passing run ends with `6 passed`.
+
+
+
+The six tests sign in, open the Entryway page, record an entry, record an exit, submit an empty form, and open the Manager page. Tests 3 and 4 use the venue "UWG Coliseum" and add one Click\_Event row each run.
+
+
+
+If you desire to watch the tests run, or to see why one fails instead of passes, open http://localhost:7900 in a browser before starting the command and connect using the password "secret".
+
+
+
+If a run is stopped early with Ctrl+C, restart the test browser before the next run:
+
+
+
+&#x20;   docker compose --profile test restart selenium
+
+
+
+When finished, shut the test containers down:
+
+
+
+&#x20;   docker compose --profile test down
+
+## Proxy server: Nginx (Sprint 5)
+
+NocoBase no longer publishes a port of its own. Every request goes through an Nginx reverse proxy (the `proxy` service in `compose.yml`), which has two doors:
+
+|Door|Address|Who can reach it|What it allows|
+|-|-|-|-|
+|Public|http://localhost:8080|Anyone who can reach the host|Sign in, Entryway/Exitway, Manager pages. Routes that change the configuration get `403 Forbidden`.|
+|Intranet|http://localhost:8081|Only the host computer itself (published on `127.0.0.1`), or through the VPN|Everything, including admin and configuration pages.|
+
+Routes blocked on the public door: any write (POST/PUT/PATCH/DELETE) to the NocoBase configuration API (page layout, collections and fields, data sources, plugins, workflows, roles, users, system settings, file storages, themes) and the `/admin/settings` pages. Reads such as `list`, `get`, `check` and `query` stay allowed so pages still load.
+
+Files: `nginx/conf.d/clicker.conf` (the two doors and the blocking rules) and `nginx/snippets/proxy-to-app.conf` (how requests are passed to NocoBase).
+
+### Run it
+
+```
+docker compose up -d
+```
+
+### Verify it
+
+Run these in cmd from the project folder:
+
+```
+curl.exe -s -o NUL -w "%{http\_code}" http://localhost:8080/
+curl.exe -s -o NUL -w "%{http\_code}" -X POST http://localhost:8080/api/collections:create
+curl.exe -s -o NUL -w "%{http\_code}" http://localhost:8080/admin/settings/ui-editor
+curl.exe -s -o NUL -w "%{http\_code}" -X POST http://localhost:8081/api/collections:create
+curl.exe -s -o NUL -w "%{http\_code}" http://localhost:13000/
+```
+
+Expected: `200`, `403`, `403`, `401` (the intranet door let the request through to NocoBase, which asks for a login), and `000` (nothing is listening on 13000 anymore).
+
+In a browser, sign in on both doors. On http://localhost:8081 you can open the UI Editor and change pages. On http://localhost:8080 the same attempt shows "Forbidden: this route changes the configuration and is only available from the intranet."
+
+To check the Selenium tests still pass through the public door:
+
+```
+docker compose --profile test run --rm tests
+```
+
+A passing run ends with `6 passed`.
+
+## Work from home (simulated VPN)
+
+This simulates an employee at home who reaches the intranet proxy through a VPN. A `vpn` gateway container joins both the home network (`wfh`) and the intranet network (`nocobase`) and forwards port 8081 to the proxy's intranet door. A Chromium browser sits on the home network only.
+
+1. Start it:
+
+```
+docker compose --profile wfh up -d
+```
+
+2. Open http://localhost:3000. This is the home computer's browser. Use the lower (inner) address bar.
+3. In that browser, go to `http://vpn:8081`. The NocoBase admin loads, so admin functions work from home.
+4. Try `http://app` and `http://proxy:8081` in the same browser. Both fail, because the home network has no direct route to the intranet. Only the VPN gateway reaches it.
+5. Optional: `http://host.docker.internal:8080` is the public door, which still refuses configuration changes.
+6. Stop it:
+
+```
+docker compose --profile wfh down
+```
+
 ## Cleaning up
 
-Close the page as normal in your browser, and make sure to run "docker compose down" in the cmd from earlier before closing it.
+Close the page as normal in your browser, and make sure to run "docker compose --profile wfh --profile test down" in the cmd from earlier before closing it.
 
 
+## Replicas (Sprint 6)
+This was built on Sprint 5. The public and intranet doors were kept. The docker profiles wfh and vpn were also kept.
 
+The replicas were created in compose.yml. The main was initialize to use a **wal_keep_size=512MB** . The main Postgres was set to be a primary. A replica was set up to be next to the primary inside the same intranet. A second replica was setup to work with the wfh profile. 
 
+### To run a healthcheck
+```
+docker compose ps
+```
 
+### Initialize the system
+```
+docker compose up -d
+docker compose --profile wfh up -d
+```
+
+### To Test the system
+Run the existing tests from Sprint 5
+```
+docker compose --profile test run --rm tests
+```
+
+Verify the number of click_events in the system. The main and the replica should have the same data.
+```
+docker compose exec postgres psql -U nocobase -c "select count(*) from click_event"
+docker compose exec postgres-replica psql -U nocobase -c "select count(*) from click_event"
+docker compose --profile wfh exec postgres-wfh psql -U nocobase -c "select count(*) from click_event"
+```
+
+Go into the nocobase application. Under the Entryway or Exitway tab, do a click_event change. Run the below commands again.
+```
+docker compose exec postgres psql -U nocobase -c "select count(*) from click_event"
+docker compose exec postgres-replica psql -U nocobase -c "select count(*) from click_event"
+docker compose --profile wfh exec postgres-wfh psql -U nocobase -c "select count(*) from click_event"
+```
+
+The number of click_events should be incremented.
 ## Useful Docker Compose commands
 
 ### Start

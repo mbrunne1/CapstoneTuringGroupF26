@@ -37,13 +37,70 @@ services:
   postgres:
     image: postgres:16
     restart: always
-    command: postgres -c wal_level=logical
+# ---- Sprint 6: Postgres Replicas ----
+# wal_keep_size allows the primary to keep ahead of the replica    
+    command: >
+      postgres
+      -c wal_level=logical
+      -c wal_keep_size=512MB
     environment:
       POSTGRES_USER: nocobase
       POSTGRES_DB: nocobase
       POSTGRES_PASSWORD: nocobase
     volumes:
       - ./storage/db/postgres:/var/lib/postgresql/data
+    networks:
+      - nocobase
+# ---- Sprint 6: Postgres Replicas ----
+# Use docker compose ps to check health 
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nocobase -d nocobase"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # Use db-init to set up the primary
+  db-init:
+    image: postgres:16
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    entrypoint: ["sh", "/init/prepare-primary.sh"]
+    environment:
+      PGHOST: postgres
+      PGUSER: nocobase
+      PGPASSWORD: nocobase
+      PGDATABASE: nocobase
+      REPLICATION_USER: replicator
+      REPLICATION_PASSWORD: replicator
+    volumes:
+      - ./storage/db/postgres:/primary-data
+    configs:
+      - source: prepare_primary
+        target: /init/prepare-primary.sh
+    networks:
+      - nocobase
+
+  # Use postgres-replica to set up the intranet replica
+  postgres-replica:
+    image: postgres:16
+    restart: always
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+    entrypoint: ["sh", "/replica/start-replica.sh"]
+    environment:
+      PRIMARY_HOST: postgres
+      PRIMARY_PORT: "5432"
+      REPLICATION_USER: replicator
+      REPLICATION_PASSWORD: replicator
+      REPLICA_NAME: intranet_replica
+    volumes:
+      - ./storage/db/replica:/var/lib/postgresql/data
+    configs:
+      - source: start_replica
+        target: /replica/start-replica.sh
     networks:
       - nocobase
 
@@ -67,16 +124,48 @@ services:
   # ---- Sprint 5: work-from-home network (only starts with the "wfh" profile) ----
   # The home browser lives on its own "wfh" network and cannot see NocoBase or the
   # proxy directly. The only path to the intranet door is through this gateway, which
-  # stands in for the VPN: it sits on both networks and forwards port 8081 to the proxy.
+  # stands in for the VPN: it sits on both networks and forwards port 8081 to the proxy
+  # and forwards two local TCP ports (5432 and 8081) to remote hosts (postgres and proxy). 
   vpn:
     image: alpine/socat:latest
     profiles: ["wfh"]
     restart: always
-    command: TCP-LISTEN:8081,fork,reuseaddr TCP:proxy:8081
+    entrypoint: ["/bin/sh", "-c"]
+    # ---- Sprint 6: Postgres Replicas ----
+    command:
+      - >
+        socat TCP-LISTEN:5432,fork,reuseaddr TCP:postgres:5432 &
+        exec socat TCP-LISTEN:8081,fork,reuseaddr TCP:proxy:8081
     depends_on:
       - proxy
+      - postgres
     networks:
       - nocobase
+      - wfh
+  # ---- Sprint 6: Postgres Replicas ----
+  # Use postgres-wfh to set up a copy of the database in the work-from-home environment.
+  postgres-wfh:
+    image: postgres:16
+    profiles: ["wfh"]
+    restart: always
+    depends_on:
+      vpn:
+        condition: service_started
+      db-init:
+        condition: service_completed_successfully
+    entrypoint: ["sh", "/replica/start-replica.sh"]
+    environment:
+      PRIMARY_HOST: vpn
+      PRIMARY_PORT: "5432"
+      REPLICATION_USER: replicator
+      REPLICATION_PASSWORD: replicator
+      REPLICA_NAME: wfh_replica
+    volumes:
+      - ./storage/db/wfh-replica:/var/lib/postgresql/data
+    configs:
+      - source: start_replica
+        target: /replica/start-replica.sh
+    networks:
       - wfh
 
   # A real Chromium browser, used from http://localhost:3000, that sits on the home network.
@@ -133,3 +222,68 @@ services:
       - NOCOBASE_PASSWORD=admin123
     volumes:
       - ./tests:/tests
+
+# NOTE: Compose treats "$" as the start of a variable, so every "$" that a script below
+# needs is written "$$" here. Keep doing this if you edit them.
+configs:
+  # Run by the db-init service on every `docker compose up`. Safe to run again: each
+  # step only changes what is missing.
+  prepare_primary:
+    content: |
+      set -e
+      HBA=/primary-data/pg_hba.conf
+
+      # 1. Let the replicas in. Replication connections are a separate kind of
+      #    connection: they never match "all" in the DATABASE column, so the image's
+      #    "host all all all scram-sha-256" line does not cover them and they need a
+      #    line of their own. samenet = the Docker "nocobase" network. The intranet
+      #    replica connects from there directly, and the work-from-home replica arrives
+      #    through the vpn gateway, which is also on it.
+      if grep -Eq "^host[[:space:]]+replication[[:space:]]+$$REPLICATION_USER[[:space:]]" "$$HBA"; then
+        echo "db-init: pg_hba.conf already allows $$REPLICATION_USER"
+      else
+        echo "db-init: adding the replication line to pg_hba.conf"
+        {
+          echo ""
+          echo "# Streaming replicas (added by db-init in compose.yml)"
+          echo "host    replication     $$REPLICATION_USER      samenet                 scram-sha-256"
+        } >> "$$HBA"
+      fi
+
+      # 2. The role the replicas log in as. REPLICATION lets it stream changes; it is
+      #    not a superuser and has no rights on NocoBase's tables.
+      # 3. Reload so the primary reads the pg_hba.conf change without a restart.
+      psql -v ON_ERROR_STOP=1 -v user="$$REPLICATION_USER" -v pass="$$REPLICATION_PASSWORD" <<'SQL'
+      SELECT format('CREATE ROLE %I WITH LOGIN REPLICATION PASSWORD %L', :'user', :'pass')
+      WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = :'user')
+      \gexec
+      SELECT pg_reload_conf();
+      SQL
+      echo "db-init: primary is ready for replicas"
+
+  # Entry point for both read-only replicas (postgres-replica and postgres-wfh).
+  # First start: the data folder is empty, so copy the primary with pg_basebackup.
+  #   -X stream  also copies the changes written while the copy runs
+  #   -R         writes standby.signal + primary_conninfo, so this server starts as a
+  #              hot standby that keeps streaming changes from the primary
+  #   If a copy fails, pg_basebackup empties the folder again itself, so the loop
+  #   can simply retry.
+  # Later starts: the copy is already there, so it just starts and catches up.
+  start_replica:
+    content: |
+      set -e
+
+      if [ ! -s "$$PGDATA/PG_VERSION" ]; then
+        echo "replica: copying the primary from $$PRIMARY_HOST:$$PRIMARY_PORT ..."
+        mkdir -p "$$PGDATA"
+        chown postgres:postgres "$$PGDATA"
+        chmod 700 "$$PGDATA"
+        until gosu postgres pg_basebackup \
+            -d "host=$$PRIMARY_HOST port=$$PRIMARY_PORT user=$$REPLICATION_USER password=$$REPLICATION_PASSWORD application_name=$$REPLICA_NAME" \
+            -D "$$PGDATA" -X stream -R -P; do
+          echo "replica: primary not reachable yet, retrying in 5 seconds"
+          sleep 5
+        done
+      fi
+
+      exec docker-entrypoint.sh postgres -c hot_standby=on
