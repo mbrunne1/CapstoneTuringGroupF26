@@ -103,7 +103,7 @@ Use these default credentials on the initial installation:
 &#x20;   1. Select Entryway in the top menu.
 2. Pick a Venue first, then pick one of that venue's Doors. The door list filters itself down to just that venue's doors once a venue is chosen.
 3. Direction defaults to "in" on Entryway and "out" on Exitway, so mostly you just pick venue, door, and submit.
-4. Submitting fires a workflow that looks up the door, then its venue, and adds or subtracts 1 from that venue's `Current\_Amount`. A "saved successfully" message confirms the submit, and the venue table on the page refreshes to show the updated count.
+4. Submitting fires a workflow that looks up the door, then its venue, and adds or subtracts 1 from that venue's `Current\\\_Amount`. A "saved successfully" message confirms the submit, and the venue table on the page refreshes to show the updated count.
 5. Exitway works the same way, just subtracting instead of adding.
 
 ## Inspect the workflow
@@ -118,7 +118,7 @@ Use these default credentials on the initial installation:
 &#x20;   1. Select Manager in the top menu.
 2. It's set up as a group, so Venues, Door, and Click Events show as tabs on the left instead of across the top.
 3. These are read-only views for keeping an eye on current occupancy, doors, and recent click activity.
-4. Venue also has a Percentage Full column, calculated from `Current\_Amount` divided by `Max\_People`.
+4. Venue also has a Percentage Full column, calculated from `Current\\\_Amount` divided by `Max\\\_People`.
 
 
 
@@ -184,11 +184,11 @@ docker compose up -d
 Run these in cmd from the project folder:
 
 ```
-curl.exe -s -o NUL -w "%{http\_code}" http://localhost:8080/
-curl.exe -s -o NUL -w "%{http\_code}" -X POST http://localhost:8080/api/collections:create
-curl.exe -s -o NUL -w "%{http\_code}" http://localhost:8080/admin/settings/ui-editor
-curl.exe -s -o NUL -w "%{http\_code}" -X POST http://localhost:8081/api/collections:create
-curl.exe -s -o NUL -w "%{http\_code}" http://localhost:13000/
+curl.exe -s -o NUL -w "%{http\\\_code}" http://localhost:8080/
+curl.exe -s -o NUL -w "%{http\\\_code}" -X POST http://localhost:8080/api/collections:create
+curl.exe -s -o NUL -w "%{http\\\_code}" http://localhost:8080/admin/settings/ui-editor
+curl.exe -s -o NUL -w "%{http\\\_code}" -X POST http://localhost:8081/api/collections:create
+curl.exe -s -o NUL -w "%{http\\\_code}" http://localhost:13000/
 ```
 
 Expected: `200`, `403`, `403`, `401` (the intranet door let the request through to NocoBase, which asks for a login), and `000` (nothing is listening on 13000 anymore).
@@ -225,17 +225,17 @@ docker compose --profile wfh down
 
 ## Database replication (Sprint 6)
 
-The NocoBase database (the `postgres` service, the **primary**) is copied to two read-only replicas using PostgreSQL stream-based (streaming) replication. Each replica first copies the primary with `pg_basebackup`, then keeps receiving the primary's changes (the write-ahead log) as a live stream, using a replication slot so nothing is lost if a replica is briefly offline.
+The NocoBase database (the `postgres` service, the **primary**) is copied to two read-only replicas using PostgreSQL stream-based (streaming) replication. Each replica first copies the primary with `pg\_basebackup`, then keeps receiving the primary's changes (the write-ahead log) as a live stream, using a replication slot so nothing is lost if a replica is briefly offline.
 
-| Service | Network | How it reaches the primary | Data folder |
-| --- | --- | --- | --- |
-| `postgres` (primary) | intranet (`nocobase`) | n/a | `storage/db/postgres` |
-| `replica-intranet` | intranet (`nocobase`) | directly, `postgres:5432` | `storage/db/replica-intranet` |
-| `replica-offsite` | work from home (`wfh`) | through the VPN gateway `vpn-db:5432` | `storage/db/replica-offsite` |
+|Service|Network|How it reaches the primary|Data folder|
+|-|-|-|-|
+|`postgres` (primary)|intranet (`nocobase`)|n/a|`storage/db/postgres`|
+|`replica-intranet`|intranet (`nocobase`)|directly, `postgres:5432`|`storage/db/replica-intranet`|
+|`replica-offsite`|work from home (`wfh`)|through the VPN gateway `vpn-db:5432`|`storage/db/replica-offsite`|
 
 The offsite replica is only on the `wfh` network, so it cannot see the primary directly. The `vpn-db` gateway (the same kind of simulated VPN as in the work-from-home section) is the only path between the two networks.
 
-Files: `compose.yml`, `postgres/pg_hba.conf` (lets the `replicator` role connect for replication), `postgres/replica-start.sh` (starts a replica), `postgres/init/01-replication.sql` (creates the `replicator` role when the storage folder is empty).
+Files: `compose.yml`, `postgres/pg\_hba.conf` (lets the `replicator` role connect for replication), `postgres/replica-start.sh` (starts a replica), `postgres/init/01-replication.sql` (creates the `replicator` role when the storage folder is empty).
 
 ### Run it
 
@@ -265,32 +265,32 @@ Each log should show `database system is ready to accept read-only connections` 
 
 ### Verify it
 
-1. Both replicas are connected and streaming. Expect two rows with `state` = `streaming`, and names `replica_intranet` and `replica_offsite`:
+1. Both replicas are connected and streaming. Expect two rows with `state` = `streaming`, and names `replica\_intranet` and `replica\_offsite`:
 
 ```
-docker compose exec postgres psql -U nocobase -d nocobase -c "SELECT application_name, client_addr, state FROM pg_stat_replication;"
+docker compose exec postgres psql -U nocobase -d nocobase -c "SELECT application\_name, client\_addr, state FROM pg\_stat\_replication;"
 ```
 
 2. Write a row on the primary:
 
 ```
-docker compose exec postgres psql -U nocobase -d nocobase -c "CREATE TABLE IF NOT EXISTS replication_check (id serial PRIMARY KEY, note text, created timestamptz DEFAULT now()); INSERT INTO replication_check (note) VALUES ('hello from the primary');"
+docker compose exec postgres psql -U nocobase -d nocobase -c "CREATE TABLE IF NOT EXISTS replication\_check (id serial PRIMARY KEY, note text, created timestamptz DEFAULT now()); INSERT INTO replication\_check (note) VALUES ('hello from the primary');"
 ```
 
 3. Read it from both replicas. Each should show the row (a second or two after step 2):
 
 ```
-docker compose exec replica-intranet psql -U nocobase -d nocobase -c "SELECT * FROM replication_check;"
+docker compose exec replica-intranet psql -U nocobase -d nocobase -c "SELECT \* FROM replication\_check;"
 ```
 
 ```
-docker compose --profile wfh exec replica-offsite psql -U nocobase -d nocobase -c "SELECT * FROM replication_check;"
+docker compose --profile wfh exec replica-offsite psql -U nocobase -d nocobase -c "SELECT \* FROM replication\_check;"
 ```
 
 4. The replicas are read-only. Expect `ERROR: cannot execute INSERT in a read-only transaction`:
 
 ```
-docker compose exec replica-intranet psql -U nocobase -d nocobase -c "INSERT INTO replication_check (note) VALUES ('should fail');"
+docker compose exec replica-intranet psql -U nocobase -d nocobase -c "INSERT INTO replication\_check (note) VALUES ('should fail');"
 ```
 
 5. The offsite replica really goes through the VPN. It cannot resolve the primary by name (this prints nothing), and its settings point at `vpn-db`:
@@ -300,37 +300,7 @@ docker compose --profile wfh exec replica-offsite getent hosts postgres
 ```
 
 ```
-docker compose --profile wfh exec replica-offsite sh -c "grep -o 'host=[^ ]*' /var/lib/postgresql/data/postgresql.auto.conf"
-```
-
-6. Optional, shows the VPN is the only path. Cut the VPN, write on the primary, and see that the offsite replica does not get the row until the VPN is back:
-
-```
-docker compose --profile wfh stop vpn-db
-```
-
-```
-docker compose exec postgres psql -U nocobase -d nocobase -c "INSERT INTO replication_check (note) VALUES ('written while the VPN was down');"
-```
-
-```
-docker compose --profile wfh exec replica-offsite psql -U nocobase -d nocobase -c "SELECT note FROM replication_check;"
-```
-
-The new row is missing on the offsite replica. The intranet replica still has it. Now restore the VPN and check again after about 10 seconds. The row arrives:
-
-```
-docker compose --profile wfh start vpn-db
-```
-
-```
-docker compose --profile wfh exec replica-offsite psql -U nocobase -d nocobase -c "SELECT note FROM replication_check;"
-```
-
-7. Optional cleanup of the test table:
-
-```
-docker compose exec postgres psql -U nocobase -d nocobase -c "DROP TABLE replication_check;"
+docker compose --profile wfh exec replica-offsite sh -c "grep -o 'host=\[^ ]\*' /var/lib/postgresql/data/postgresql.auto.conf"
 ```
 
 Notes: the replication password (`replpass`) is in `compose.yml` and `postgres/init/01-replication.sql` because this is a classroom demo; use secrets in real use. The VPN is simulated with a TCP gateway, as in Sprint 5, and not an encrypted tunnel. Stop everything with `docker compose --profile wfh --profile test down`.
