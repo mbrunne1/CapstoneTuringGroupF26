@@ -11,7 +11,7 @@ Install Docker Desktop before starting. Docker Desktop includes Docker Engine an
 I used the official Docker Compose Quickstart to review the basics:
 
 
-
+ 
 &#x20;   - A Compose file defines the services that make up an application.
 
 * `docker compose up` creates and starts the services.
@@ -103,7 +103,7 @@ Use these default credentials on the initial installation:
 &#x20;   1. Select Entryway in the top menu.
 2. Pick a Venue first, then pick one of that venue's Doors. The door list filters itself down to just that venue's doors once a venue is chosen.
 3. Direction defaults to "in" on Entryway and "out" on Exitway, so mostly you just pick venue, door, and submit.
-4. Submitting fires a workflow that looks up the door, then its venue, and adds or subtracts 1 from that venue's `Current\\\_Amount`. A "saved successfully" message confirms the submit, and the venue table on the page refreshes to show the updated count.
+4. Submitting fires a workflow that looks up the door, then its venue, and adds or subtracts 1 from that venue's `Current_Amount`. A "saved successfully" message confirms the submit, and the venue table on the page refreshes to show the updated count.
 5. Exitway works the same way, just subtracting instead of adding.
 
 ## Inspect the workflow
@@ -118,7 +118,7 @@ Use these default credentials on the initial installation:
 &#x20;   1. Select Manager in the top menu.
 2. It's set up as a group, so Venues, Door, and Click Events show as tabs on the left instead of across the top.
 3. These are read-only views for keeping an eye on current occupancy, doors, and recent click activity.
-4. Venue also has a Percentage Full column, calculated from `Current\\\_Amount` divided by `Max\\\_People`.
+4. Venue also has a Percentage Full column, calculated from `Current_Amount` divided by `Max_People`.
 
 
 
@@ -164,10 +164,10 @@ When finished, shut the test containers down:
 
 NocoBase no longer publishes a port of its own. Every request goes through an Nginx reverse proxy (the `proxy` service in `compose.yml`), which has two doors:
 
-|Door|Address|Who can reach it|What it allows|
-|-|-|-|-|
-|Public|http://localhost:8080|Anyone who can reach the host|Sign in, Entryway/Exitway, Manager pages. Routes that change the configuration get `403 Forbidden`.|
-|Intranet|http://localhost:8081|Only the host computer itself (published on `127.0.0.1`), or through the VPN|Everything, including admin and configuration pages.|
+| Door | Address | Who can reach it | What it allows |
+| --- | --- | --- | --- |
+| Public | http://localhost:8080 | Anyone who can reach the host | Sign in, Entryway/Exitway, Manager pages. Routes that change the configuration get `403 Forbidden`. |
+| Intranet | http://localhost:8081 | Only the host computer itself (published on `127.0.0.1`), or through the VPN | Everything, including admin and configuration pages. |
 
 Routes blocked on the public door: any write (POST/PUT/PATCH/DELETE) to the NocoBase configuration API (page layout, collections and fields, data sources, plugins, workflows, roles, users, system settings, file storages, themes) and the `/admin/settings` pages. Reads such as `list`, `get`, `check` and `query` stay allowed so pages still load.
 
@@ -184,11 +184,11 @@ docker compose up -d
 Run these in cmd from the project folder:
 
 ```
-curl.exe -s -o NUL -w "%{http\\\_code}" http://localhost:8080/
-curl.exe -s -o NUL -w "%{http\\\_code}" -X POST http://localhost:8080/api/collections:create
-curl.exe -s -o NUL -w "%{http\\\_code}" http://localhost:8080/admin/settings/ui-editor
-curl.exe -s -o NUL -w "%{http\\\_code}" -X POST http://localhost:8081/api/collections:create
-curl.exe -s -o NUL -w "%{http\\\_code}" http://localhost:13000/
+curl.exe -s -o NUL -w "%{http_code}" http://localhost:8080/
+curl.exe -s -o NUL -w "%{http_code}" -X POST http://localhost:8080/api/collections:create
+curl.exe -s -o NUL -w "%{http_code}" http://localhost:8080/admin/settings/ui-editor
+curl.exe -s -o NUL -w "%{http_code}" -X POST http://localhost:8081/api/collections:create
+curl.exe -s -o NUL -w "%{http_code}" http://localhost:13000/
 ```
 
 Expected: `200`, `403`, `403`, `401` (the intranet door let the request through to NocoBase, which asks for a login), and `000` (nothing is listening on 13000 anymore).
@@ -214,96 +214,14 @@ docker compose --profile wfh up -d
 ```
 
 2. Open http://localhost:3000. This is the home computer's browser. Use the lower (inner) address bar.
-3. In that browser, go to `http://vpn:8081`. The NocoBase ADMIN loads, so admin functions work from home.
+3. In that browser, go to `http://vpn:8081`. The NocoBase admin loads, so admin functions work from home.
 4. Try `http://app` and `http://proxy:8081` in the same browser. Both fail, because the home network has no direct route to the intranet. Only the VPN gateway reaches it.
-5. Optional: `http://host.docker.internal:8080` is the public door, which still refuses configuration changes. OR you can run the regular localhost:8080 outside of the chromium tab in your default browser and it should also be the public door.
+5. Optional: `http://host.docker.internal:8080` is the public door, which still refuses configuration changes.
 6. Stop it:
 
 ```
 docker compose --profile wfh down
 ```
-
-## Database replication (Sprint 6)
-
-The NocoBase database (the `postgres` service, the **primary**) is copied to two read-only replicas using PostgreSQL stream-based (streaming) replication. Each replica first copies the primary with `pg\_basebackup`, then keeps receiving the primary's changes (the write-ahead log) as a live stream, using a replication slot so nothing is lost if a replica is briefly offline.
-
-|Service|Network|How it reaches the primary|Data folder|
-|-|-|-|-|
-|`postgres` (primary)|intranet (`nocobase`)|n/a|`storage/db/postgres`|
-|`replica-intranet`|intranet (`nocobase`)|directly, `postgres:5432`|`storage/db/replica-intranet`|
-|`replica-offsite`|work from home (`wfh`)|through the VPN gateway `vpn-db:5432`|`storage/db/replica-offsite`|
-
-The offsite replica is only on the `wfh` network, so it cannot see the primary directly. The `vpn-db` gateway (the same kind of simulated VPN as in the work-from-home section) is the only path between the two networks.
-
-Files: `compose.yml`, `postgres/pg\_hba.conf` (lets the `replicator` role connect for replication), `postgres/replica-start.sh` (starts a replica), `postgres/init/01-replication.sql` (creates the `replicator` role when the storage folder is empty).
-
-### Run it
-
-Run these from the folder that contains `compose.yml`, one at a time:
-
-```
-docker compose up -d postgres
-```
-
-```
-docker compose exec postgres psql -U nocobase -d nocobase -c "CREATE ROLE replicator WITH REPLICATION LOGIN PASSWORD 'replpass';"
-```
-
-If the second command says `role "replicator" already exists`, that is fine. The storage folder in the zip already has it.
-
-```
-docker compose --profile wfh up -d
-```
-
-The first start of each replica copies the database, so give it about a minute. To watch, run:
-
-```
-docker compose --profile wfh logs replica-intranet replica-offsite --tail 5
-```
-
-Each log should show `database system is ready to accept read-only connections` once the replica is running.
-
-### Verify it
-
-1. Both replicas are connected and streaming. Expect two rows with `state` = `streaming`, and names `replica\_intranet` and `replica\_offsite`:
-
-```
-docker compose exec postgres psql -U nocobase -d nocobase -c "SELECT application\_name, client\_addr, state FROM pg\_stat\_replication;"
-```
-
-2. Write a row on the primary:
-
-```
-docker compose exec postgres psql -U nocobase -d nocobase -c "CREATE TABLE IF NOT EXISTS replication\_check (id serial PRIMARY KEY, note text, created timestamptz DEFAULT now()); INSERT INTO replication\_check (note) VALUES ('hello from the primary');"
-```
-
-3. Read it from both replicas. Each should show the row (a second or two after step 2):
-
-```
-docker compose exec replica-intranet psql -U nocobase -d nocobase -c "SELECT \* FROM replication\_check;"
-```
-
-```
-docker compose --profile wfh exec replica-offsite psql -U nocobase -d nocobase -c "SELECT \* FROM replication\_check;"
-```
-
-4. The replicas are read-only. Expect `ERROR: cannot execute INSERT in a read-only transaction`:
-
-```
-docker compose exec replica-intranet psql -U nocobase -d nocobase -c "INSERT INTO replication\_check (note) VALUES ('should fail');"
-```
-
-5. The offsite replica really goes through the VPN. It cannot resolve the primary by name (this prints nothing), and its settings point at `vpn-db`:
-
-```
-docker compose --profile wfh exec replica-offsite getent hosts postgres
-```
-
-```
-docker compose --profile wfh exec replica-offsite sh -c "grep -o 'host=\[^ ]\*' /var/lib/postgresql/data/postgresql.auto.conf"
-```
-
-Notes: the replication password (`replpass`) is in `compose.yml` and `postgres/init/01-replication.sql` because this is a classroom demo; use secrets in real use. The VPN is simulated with a TCP gateway, as in Sprint 5, and not an encrypted tunnel. Stop everything with `docker compose --profile wfh --profile test down`.
 
 ## Cleaning up
 
