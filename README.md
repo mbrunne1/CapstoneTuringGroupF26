@@ -223,12 +223,18 @@ docker compose --profile wfh up -d
 docker compose --profile wfh down
 
 ## Replication of the database
-This database was replicated into two separate  Postgres databases
+This database was replica into two separate  Postgres databases
 1st Postgres is run through the intranet, and it replicated the already made replica
 2nd Postgres is ran through db vpn on port 5432 and travels throguh vpn tunnel
-
 Run docker
-docker compose up 
+1. docker compose up 
+Verify that containers are in
+2. docker compose exec postgres psql -U nocobase -c "select count(*) from click_event"
+docker compose exec postgres-replica psql -U nocobase -c "select count(*) from click_event"
+docker compose exec postgres-offsite psql -U nocobase -c "select count(*) from click_event"
+
+3. Check Nocobase (http://localhost:8080) to ensure all the entryways and exitways run correctly
+
 
 ## Cleaning up
 
