@@ -223,9 +223,9 @@ docker compose --profile wfh up -d
 docker compose --profile wfh down
 
 ## Replication of the database
-This database was replicated into two separate  postgres databases
-1st postgrees is ran thoruhg the intranet and it replicated the already made replica
-2nd postgres is ran through db vpn on port 5432 and travels throguh vpn tunnel
+This database was replicated into two separate  Postgres databases
+1st Postgres is run through the intranet, and it replicated the already made replica
+2nd Postgres is ran through db vpn on port 5432 and travels throguh vpn tunnel
 
 Run docker
 docker compose up 
