@@ -4,6 +4,40 @@ networks:
   wfh:
     driver: bridge
 
+  offsite:
+    driver: bridge
+
+volumes:
+  replica_intranet_data:
+  replica_offsite_data:
+
+x-replica: &replica
+  image: postgres:16
+  restart: always
+  user: postgres
+  entrypoint: ["/bin/bash", "-c"]
+  command:
+    - |
+      set -e
+      echo "Waiting for primary at $${PRIMARY_HOST}:5432 ..."
+      until pg_isready -q -h "$${PRIMARY_HOST}" -p 5432; do sleep 2; done
+      # First start only: clone the primary and write standby.signal + primary_conninfo (-R)
+      if [ ! -s "$${PGDATA}/PG_VERSION" ]; then
+        echo "Empty data dir: running pg_basebackup from the primary"
+        rm -rf "$${PGDATA:?}"/* 2>/dev/null || true
+        pg_basebackup -h "$${PRIMARY_HOST}" -p 5432 -U replicator \
+          -D "$${PGDATA}" -X stream -S "$${SLOT_NAME}" -R -P -v
+        chmod 700 "$${PGDATA}"
+      fi
+      # Normal start: since standby.signal exists, this runs as a read-only hot standby
+      exec postgres -c hot_standby=on
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -U nocobase -d nocobase"]
+    interval: 10s
+    timeout: 5s
+    retries: 10
+    start_period: 30s
+
 services:
   app:
     image: nocobase/nocobase:latest-full
@@ -31,14 +65,18 @@ services:
       - TZ=America/New_York
     volumes:
       - ./storage/app:/app/nocobase/storage
-    # No ports here on purpose: the proxy below is the only way in.
 
-  # If using an existing database, you can remove this postgres service
+
   postgres:
     image: postgres:16
     restart: always
-    # Sprint 6: wal_level is high enough for streaming replication; hba_file lets the replicator role connect.
-    command: ["postgres", "-c", "wal_level=logical", "-c", "hba_file=/etc/postgresql/pg_hba.conf"]
+    command: >
+      postgres
+      -c wal_level=logical
+      -c max_wal_senders=10
+      -c max_replication_slots=10
+      -c wal_keep_size=256MB
+      -c hba_file=/etc/postgresql/pg_hba.conf
     environment:
       POSTGRES_USER: nocobase
       POSTGRES_DB: nocobase
@@ -46,34 +84,80 @@ services:
     volumes:
       - ./storage/db/postgres:/var/lib/postgresql/data
       - ./postgres/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
-      - ./postgres/init:/docker-entrypoint-initdb.d:ro
     networks:
       - nocobase
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nocobase -d nocobase"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
 
-  # ---- Sprint 6: database replication (stream-based) ----
-  # Replica on the intranet. The first time, it copies the primary with pg_basebackup.
-  # After that it keeps streaming the primary's changes over the intranet network.
-  # It is read-only.
-  replica-intranet:
+  repl-init:
     image: postgres:16
-    restart: always
-    entrypoint: ["bash", "/scripts/replica-start.sh"]
-    environment:
-      PRIMARY_HOST: postgres
-      REPL_USER: replicator
-      REPL_PASSWORD: replpass
-      SLOT_NAME: replica_intranet
-    volumes:
-      - ./storage/db/replica-intranet:/var/lib/postgresql/data
-      - ./postgres/replica-start.sh:/scripts/replica-start.sh:ro
+    restart: "no"
     networks:
       - nocobase
     depends_on:
-      - postgres
+      postgres:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: nocobase
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        psql -h postgres -U nocobase -d nocobase -v ON_ERROR_STOP=1 <<'SQL'
+        SELECT 'CREATE ROLE replicator WITH REPLICATION LOGIN'
+          WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'replicator') \gexec
+        ALTER ROLE replicator WITH REPLICATION LOGIN PASSWORD '${REPL_PASSWORD:-repl-secret}';
+        SELECT pg_create_physical_replication_slot('replica_intranet')
+          WHERE NOT EXISTS (SELECT 1 FROM pg_replication_slots WHERE slot_name = 'replica_intranet');
+        SELECT pg_create_physical_replication_slot('replica_offsite')
+          WHERE NOT EXISTS (SELECT 1 FROM pg_replication_slots WHERE slot_name = 'replica_offsite');
+        SQL
 
-  # ---- Sprint 5: Nginx reverse proxy ----
-  # Public door   http://localhost:8080  (anyone; configuration changes are refused)
-  # Intranet door http://localhost:8081  (this computer only; no restrictions)
+  replica-intranet:
+    <<: *replica
+    networks:
+      - nocobase
+    depends_on:
+      repl-init:
+        condition: service_completed_successfully
+    environment:
+      PRIMARY_HOST: postgres
+      SLOT_NAME: replica_intranet
+      PGPASSWORD: ${REPL_PASSWORD:-repl-secret}
+      PGAPPNAME: replica_intranet
+    volumes:
+      - replica_intranet_data:/var/lib/postgresql/data
+
+  # Sprint 6: VPN gateway for the offsite replica
+  vpn-replica:
+    image: alpine/socat:latest
+    restart: always
+    command: TCP-LISTEN:5432,fork,reuseaddr TCP:postgres:5432
+    depends_on:
+      - postgres
+    networks:
+      - nocobase
+      - offsite
+
+  replica-offsite:
+    <<: *replica
+    networks:
+      - offsite
+    depends_on:
+      repl-init:
+        condition: service_completed_successfully
+      vpn-replica:
+        condition: service_started
+    environment:
+      PRIMARY_HOST: vpn-replica     
+      SLOT_NAME: replica_offsite
+      PGPASSWORD: ${REPL_PASSWORD:-repl-secret}
+      PGAPPNAME: replica_offsite
+    volumes:
+      - replica_offsite_data:/var/lib/postgresql/data
+
   proxy:
     image: nginx:1.27-alpine
     restart: always
@@ -88,10 +172,6 @@ services:
       - ./nginx/conf.d:/etc/nginx/conf.d:ro
       - ./nginx/snippets:/etc/nginx/snippets:ro
 
-  # ---- Sprint 5: work-from-home network (only starts with the "wfh" profile) ----
-  # The home browser lives on its own "wfh" network and cannot see NocoBase or the
-  # proxy directly. The only path to the intranet door is through this gateway, which
-  # stands in for the VPN: it sits on both networks and forwards port 8081 to the proxy.
   vpn:
     image: alpine/socat:latest
     profiles: ["wfh"]
@@ -103,40 +183,6 @@ services:
       - nocobase
       - wfh
 
-  # ---- Sprint 6: offsite database replica, replicating over the "VPN" ----
-  # vpn-db is the database side of the simulated VPN. It sits on both networks and forwards
-  # port 5432 to the primary. The offsite replica lives only on the work-from-home network,
-  # so the only way it can reach the primary is through this gateway.
-  vpn-db:
-    image: alpine/socat:latest
-    profiles: ["wfh"]
-    restart: always
-    command: TCP-LISTEN:5432,fork,reuseaddr TCP:postgres:5432
-    depends_on:
-      - postgres
-    networks:
-      - nocobase
-      - wfh
-
-  replica-offsite:
-    image: postgres:16
-    profiles: ["wfh"]
-    restart: always
-    entrypoint: ["bash", "/scripts/replica-start.sh"]
-    environment:
-      PRIMARY_HOST: vpn-db
-      REPL_USER: replicator
-      REPL_PASSWORD: replpass
-      SLOT_NAME: replica_offsite
-    volumes:
-      - ./storage/db/replica-offsite:/var/lib/postgresql/data
-      - ./postgres/replica-start.sh:/scripts/replica-start.sh:ro
-    networks:
-      - wfh
-    depends_on:
-      - vpn-db
-
-  # A real Chromium browser, used from http://localhost:3000, that sits on the home network.
   home-browser:
     image: lscr.io/linuxserver/chromium:latest
     profiles: ["wfh"]
@@ -154,12 +200,7 @@ services:
     networks:
       - wfh
 
-  # ---- Sprint 4: end-to-end testing ----
-  # Both services below only start when the "test" profile is enabled, so a plain
-  # `docker compose up` still runs just NocoBase, PostgreSQL and the proxy.
 
-  # A real browser (Chromium) that the tests drive over the WebDriver protocol.
-  # Watch it live at http://localhost:7900 (password: secret) while tests run.
   selenium:
     image: selenium/standalone-chromium:latest
     profiles: ["test"]
@@ -171,7 +212,6 @@ services:
       - "4444:4444"
       - "7900:7900"
 
-  # Runs the Python/pytest tests in ./tests against NocoBase through the proxy's public door.
   tests:
     image: python:3.12-slim
     working_dir: /tests
@@ -183,7 +223,6 @@ services:
       - app
       - selenium
     environment:
-      # The tests go through the public door of the proxy (host port 8080)
       - BASE_URL=http://host.docker.internal:8080
       - SELENIUM_URL=http://selenium:4444
       - NOCOBASE_USER=admin@nocobase.com
