@@ -221,19 +221,31 @@ docker compose --profile wfh up -d
 
 ```
 docker compose --profile wfh down
-
+```
+##Sprint 6
 ## Replication of the database
-This database was replica into two separate  Postgres databases
-1st Postgres is run through the intranet, and it replicated the already made replica
-2nd Postgres is ran through db vpn on port 5432 and travels throguh vpn tunnel
-Run docker
-1. docker compose up 
-Verify that containers are in
-2. docker compose exec postgres psql -U nocobase -c "select count(*) from click_event"
-docker compose exec postgres-replica psql -U nocobase -c "select count(*) from click_event"
-docker compose exec postgres-offsite psql -U nocobase -c "select count(*) from click_event"
 
-3. Check Nocobase (http://localhost:8080) to ensure all the entryways and exitways run correctly
+This database was replicated into two separate  Postgres databases which specifically will copy the NocoBase
+And Postgres on those two.
+1st Postgres is run through the intranet, and it replicated the main postgres database
+2nd Postgres is ran through work from home network also known as wfh  that copies through the db-vpn on port 5432 and travels through vpn tunnel
+Run docker
+1. docker compose up -d
+
+2.Verify that you can see the replicas and are streaming 
+docker compose exec postgres psql -U nocobase -c "SELECT client_addr, state FROM pg_stat_replication;"
+which should be 2!
+
+3.now check all 3 databases are working at the same time:
+(main database)
+docker compose exec postgres psql -U nocobase -c "SELECT id, email FROM users;"
+(intranet database)
+docker compose exec postgres-replica psql -U nocobase -c "SELECT id, email FROM users;"
+(offsite vpn)
+docker compose exec postgres-offsite psql -U nocobase -c "SELECT id, email FROM users;"
+
+
+4. Check Nocobase (http://localhost:8080) to ensure all the entryways and exitways run correctly
 
 
 ## Cleaning up
