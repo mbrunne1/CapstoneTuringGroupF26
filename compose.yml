@@ -37,39 +37,70 @@ services:
   postgres:
     image: postgres:16
     restart: always
-    # Sprint 6: wal_level is high enough for streaming replication; hba_file lets the replicator role connect.
-    command: ["postgres", "-c", "wal_level=logical", "-c", "hba_file=/etc/postgresql/pg_hba.conf"]
+    command: postgres -c wal_level=logical
     environment:
       POSTGRES_USER: nocobase
       POSTGRES_DB: nocobase
       POSTGRES_PASSWORD: nocobase
     volumes:
       - ./storage/db/postgres:/var/lib/postgresql/data
-      - ./postgres/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
-      - ./postgres/init:/docker-entrypoint-initdb.d:ro
     networks:
       - nocobase
 
-  # ---- Sprint 6: database replication (stream-based) ----
-  # Replica on the intranet. The first time, it copies the primary with pg_basebackup.
-  # After that it keeps streaming the primary's changes over the intranet network.
-  # It is read-only.
-  replica-intranet:
+  # ---- Sprint 6: Database replication ----
+  postgres-replica:
     image: postgres:16
     restart: always
-    entrypoint: ["bash", "/scripts/replica-start.sh"]
-    environment:
-      PRIMARY_HOST: postgres
-      REPL_USER: replicator
-      REPL_PASSWORD: replpass
-      SLOT_NAME: replica_intranet
-    volumes:
-      - ./storage/db/replica-intranet:/var/lib/postgresql/data
-      - ./postgres/replica-start.sh:/scripts/replica-start.sh:ro
-    networks:
-      - nocobase
     depends_on:
       - postgres
+    environment:
+      PGPASSWORD: nocobase
+    volumes:
+      - ./storage/db/postgres-replica:/var/lib/postgresql/data
+    networks:
+      - nocobase
+    entrypoint: >
+      bash -c "
+      until pg_isready -h postgres -U nocobase; do sleep 2; done;
+      if [ ! -f /var/lib/postgresql/data/PG_VERSION ]; then
+        pg_basebackup -h postgres -U nocobase -D /var/lib/postgresql/data -Fp -Xs -P -R;
+        chown -R postgres:postgres /var/lib/postgresql/data;
+        chmod 0700 /var/lib/postgresql/data;
+      fi;
+      exec docker-entrypoint.sh postgres
+      "
+
+  db-vpn:
+    image: alpine/socat:latest
+    restart: always
+    command: TCP-LISTEN:5432,fork,reuseaddr TCP:postgres:5432
+    depends_on:
+      - postgres
+    networks:
+      - nocobase
+      - wfh
+
+  postgres-offsite:
+    image: postgres:16
+    restart: always
+    depends_on:
+      - db-vpn
+    environment:
+      PGPASSWORD: nocobase
+    volumes:
+      - ./storage/db/postgres-offsite:/var/lib/postgresql/data
+    networks:
+      - wfh
+    entrypoint: >
+      bash -c "
+      until pg_isready -h db-vpn -U nocobase; do sleep 2; done;
+      if [ ! -f /var/lib/postgresql/data/PG_VERSION ]; then
+        pg_basebackup -h db-vpn -U nocobase -D /var/lib/postgresql/data -Fp -Xs -P -R;
+        chown -R postgres:postgres /var/lib/postgresql/data;
+        chmod 0700 /var/lib/postgresql/data;
+      fi;
+      exec docker-entrypoint.sh postgres
+      "
 
   # ---- Sprint 5: Nginx reverse proxy ----
   # Public door   http://localhost:8080  (anyone; configuration changes are refused)
@@ -102,39 +133,6 @@ services:
     networks:
       - nocobase
       - wfh
-
-  # ---- Sprint 6: offsite database replica, replicating over the "VPN" ----
-  # vpn-db is the database side of the simulated VPN. It sits on both networks and forwards
-  # port 5432 to the primary. The offsite replica lives only on the work-from-home network,
-  # so the only way it can reach the primary is through this gateway.
-  vpn-db:
-    image: alpine/socat:latest
-    profiles: ["wfh"]
-    restart: always
-    command: TCP-LISTEN:5432,fork,reuseaddr TCP:postgres:5432
-    depends_on:
-      - postgres
-    networks:
-      - nocobase
-      - wfh
-
-  replica-offsite:
-    image: postgres:16
-    profiles: ["wfh"]
-    restart: always
-    entrypoint: ["bash", "/scripts/replica-start.sh"]
-    environment:
-      PRIMARY_HOST: vpn-db
-      REPL_USER: replicator
-      REPL_PASSWORD: replpass
-      SLOT_NAME: replica_offsite
-    volumes:
-      - ./storage/db/replica-offsite:/var/lib/postgresql/data
-      - ./postgres/replica-start.sh:/scripts/replica-start.sh:ro
-    networks:
-      - wfh
-    depends_on:
-      - vpn-db
 
   # A real Chromium browser, used from http://localhost:3000, that sits on the home network.
   home-browser:
