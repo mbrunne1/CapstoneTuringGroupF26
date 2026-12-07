@@ -236,13 +236,13 @@ Run docker
 docker compose exec postgres psql -U nocobase -c "SELECT client_addr, state FROM pg_stat_replication;"
 which should be 2!
 
-3.now check all 3 databases are working at the same time:
+3.now check all 3 databases are working at the same time we will check the veunue database to be specific
 (main database)
-docker compose exec postgres psql -U nocobase -c "SELECT id, email FROM users;"
+docker compose exec postgres psql -U nocobase -c "SELECT * FROM venue;"
 (intranet database)
-docker compose exec postgres-replica psql -U nocobase -c "SELECT id, email FROM users;"
+docker compose exec postgres-replica psql -U nocobase -c "SELECT * FROM venue;"
 (offsite vpn)
-docker compose exec postgres-offsite psql -U nocobase -c "SELECT id, email FROM users;"
+docker compose exec postgres-offsite psql -U nocobase -c "SELECT * FROM venue;"
 
 
 4. Check Nocobase (http://localhost:8080) to ensure all the entryways and exitways run correctly
